@@ -10662,6 +10662,25 @@ return L
 
 end)()
 
+-- [PATCH] premium unlock, hoisted: main() and the LIVE dashboard are separate
+-- closures, so the lock helpers are overridden on Core.Premium itself (shared
+-- upvalue) before anything checks premiumOn() or isLocked().
+do
+	local _prem = Core.Premium
+	local _env = (type(getgenv) == "function" and getgenv()) or _G
+	_env.DevilPrivateFeatures = _env.DevilPrivateFeatures or {}
+	_env.DevilPrivateFeatures.premium = true
+	_prem.access = function()
+		return { verified = true, premium = true, tier = "PREMIUM", features = _env.DevilPrivateFeatures }
+	end
+	_prem.enforce = function()
+		return {}
+	end
+	_prem.isLocked = function()
+		return false
+	end
+end
+
 -- main.luau | Luau (executor) | Anime Pixel Legends (PlaceId 127888232241302, GameId 10774764208) | v10
 -- Everything about the game's modules, remotes and data fields comes from the client dump Run_20261207_222204_1 (2026-12-07).
 local Players = game:GetService("Players")
@@ -11086,24 +11105,6 @@ local function readConfig(path)
 		cfg[key] = value
 	end
 	return true
-end
-
--- [PATCH] key session removed: force the tier to PREMIUM and treat every locked
--- switch as owned, so all premium features are usable without a key.
-local _unlockEnv = (type(getgenv) == "function" and getgenv()) or _G
-_unlockEnv.DevilPrivateFeatures = _unlockEnv.DevilPrivateFeatures or {}
-_unlockEnv.DevilPrivateFeatures.premium = true
-do
-	local _prem = Core.Premium
-	_prem.access = function()
-		return { verified = true, premium = true, tier = "PREMIUM", features = _unlockEnv.DevilPrivateFeatures }
-	end
-	_prem.enforce = function()
-		return {}
-	end
-	_prem.isLocked = function()
-		return false
-	end
 end
 
 hub.premium = Core.Premium.access(DevilPrivateFeatures)
