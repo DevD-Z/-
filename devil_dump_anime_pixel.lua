@@ -11088,6 +11088,24 @@ local function readConfig(path)
 	return true
 end
 
+-- [PATCH] key session removed: force the tier to PREMIUM and treat every locked
+-- switch as owned, so all premium features are usable without a key.
+local _unlockEnv = (type(getgenv) == "function" and getgenv()) or _G
+_unlockEnv.DevilPrivateFeatures = _unlockEnv.DevilPrivateFeatures or {}
+_unlockEnv.DevilPrivateFeatures.premium = true
+do
+	local _prem = Core.Premium
+	_prem.access = function()
+		return { verified = true, premium = true, tier = "PREMIUM", features = _unlockEnv.DevilPrivateFeatures }
+	end
+	_prem.enforce = function()
+		return {}
+	end
+	_prem.isLocked = function()
+		return false
+	end
+end
+
 hub.premium = Core.Premium.access(DevilPrivateFeatures)
 readConfig(CONFIG_FILE)
 Core.Premium.enforce(hub.premium, cfg)
