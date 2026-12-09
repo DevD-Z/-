@@ -10676,7 +10676,7 @@ end
 
 local FOLDER = "Anime Pixel Legends"
 local CONFIG_FILE = FOLDER .. "/config.json"
-local SCRIPT_URL = "https://devil-hub.dev/loader"
+local SCRIPT_URL = "https://raw.githubusercontent.com/DevD-Z/-/refs/heads/main/devil_dump_anime_pixel.lua"
 local GAME_NAME = "Anime Pixel Legends"
 
 local player = Players.LocalPlayer
