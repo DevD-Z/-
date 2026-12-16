@@ -29,6 +29,14 @@
 --   - No autoexec/SongHub.luau bootstrap is written.
 --   - No WindUI download and no key-prompt UI. If no key is supplied this
 --     loader exits before making any network request.
+--   - downloadAndCompileScript returns (true, chunk) on success, matching the
+--     original loader; the caller takes the SECOND value as the compiled
+--     chunk. (Taking the first value would try to launch `true` and raise
+--     "attempt to call a boolean value".)
+--   - Before launching the payload, boolean-valued executor API globals (for
+--     example an executor that exposes isfile = true instead of a function)
+--     are cleared defensively so payloads that call them take their fallback
+--     path. Payload errors are reported with a traceback.
 --
 -- Usage (key stays in memory; set it in your executor right before running):
 --   getgenv().SONG_HUB_KEY = "FREE-XXXX-XXXX-XXXX"
@@ -1015,6 +1023,10 @@ local function downloadAndCompileScript(I_0Il_OOI, l1I0l_O0I)
         end
         local l00OI_O1O, I11_0_O_O = (loadstringFn or loadstring)(Il__I_OOI)
         Il__I_OOI = nil
+        if type(l00OI_O1O) ~= "function" then
+            lastDownloadError = "loadstring returned " .. type(l00OI_O1O) .. ": " .. tostring(I11_0_O_O)
+            return nil
+        end
         if l00OI_O1O then
             if lO0O1_O0I then
                 local O__10_OII = false
@@ -1030,7 +1042,16 @@ local function downloadAndCompileScript(I_0Il_OOI, l1I0l_O0I)
                         Ol010_OlI = ""
                         return bit32.bxor(tonumber(II1Ol_O0I) or 0, 1513918951), I__IO_O1l
                     end
-                    local I_I_O_O_l, ll_O1_OIl = pcall(l00OI_O1O, I1__O_OOI, ...)
+                    local function __songHubTraceback(err)
+                        if type(debug) == "table" and type(debug.traceback) == "function" then
+                            local traceOk, traceText = pcall(debug.traceback, tostring(err), 2)
+                            if traceOk and type(traceText) == "string" and #traceText > 0 then
+                                return traceText
+                            end
+                        end
+                        return tostring(err)
+                    end
+                    local I_I_O_O_l, ll_O1_OIl = xpcall(l00OI_O1O, __songHubTraceback, I1__O_OOI, ...)
                     O__10_OII = true
                     Ol010_OlI = ""
                     if not I_I_O_O_l then
@@ -1159,18 +1180,86 @@ local function compileLocalOverride(localPath)
     return chunk, nil
 end
 
+-- Some executors expose a boolean flag where the standard API is a function
+-- (for example isfile = true). Payloads commonly guard with
+-- `if isfile and readfile and isfile("...") then`, which raises
+-- "attempt to call a boolean value". Clear only boolean API globals so the
+-- payload takes its safe fallback path instead of crashing.
+local function sanitizeExecutorGlobalsForPayload()
+    local env = (type(getgenv) == "function" and getgenv()) or _G
+    local targets = {}
+    local seen = {}
+    local function addTarget(candidate)
+        if type(candidate) == "table" and not seen[candidate] then
+            seen[candidate] = true
+            table.insert(targets, candidate)
+        end
+    end
+    addTarget(env)
+    addTarget(_G)
+    if type(getfenv) == "function" then
+        local fenvOk, fenv = pcall(getfenv, 0)
+        if fenvOk then
+            addTarget(fenv)
+        end
+    end
+    local apiNames = {
+        "isfile", "isfolder", "readfile", "writefile", "appendfile", "listfiles", "delfile", "makefolder",
+        "identifyexecutor", "getexecutorname", "gethui", "getrawmetatable", "setreadonly", "hookfunction",
+        "setclipboard", "toclipboard", "request", "http_request", "getcustomasset", "queue_on_teleport",
+        "setfpscap", "getcallingscript", "getscriptclosure", "getsenv", "getrenv", "getreg", "getgc",
+        "getconnections", "firesignal", "fireclickdetector", "hookmetamethod", "setnamecallmethod",
+        "getnamecallmethod", "newproxy",
+    }
+    for _, target in ipairs(targets) do
+        for _, name in ipairs(apiNames) do
+            local ok, value = pcall(function()
+                return target[name]
+            end)
+            if ok and type(value) == "boolean" then
+                local cleared = pcall(function()
+                    target[name] = nil
+                end)
+                if cleared then
+                    warn("[Song Hub] ⚠️ Executor global '" .. name .. "' was a boolean; cleared it for payload compatibility.")
+                end
+            end
+        end
+    end
+end
+
+local function buildPayloadTraceback(err)
+    if type(debug) == "table" and type(debug.traceback) == "function" then
+        local tbOk, traceText = pcall(debug.traceback, tostring(err), 2)
+        if tbOk and type(traceText) == "string" and #traceText > 0 then
+            return traceText
+        end
+    end
+    return tostring(err)
+end
+
 local function launchCompiledChunk(chunk)
+    if type(chunk) ~= "function" then
+        warn("[Song Hub] ❌ Refusing to launch non-function payload chunk (" .. type(chunk) .. ").")
+        if getgenv then
+            getgenv()._SongHubBootSuccessJob = nil
+            getgenv()._SongHubLoading = false
+        end
+        return nil
+    end
+    sanitizeExecutorGlobalsForPayload()
     if getgenv then
         getgenv()._SongHubBootSuccessJob = tostring(game.JobId or "")
         getgenv()._SongHubBootSuccessClock = os.clock()
         getgenv()._SongHubLoading = false
     end
     local gameThread = task.spawn(function()
-        local ok, runErr = pcall(chunk)
+        local ok, runErr = xpcall(chunk, buildPayloadTraceback)
         if not ok then
             warn("[Song Hub] ⚠️ Game script runtime error: " .. tostring(runErr))
             if getgenv then
                 getgenv()._SongHubBootSuccessJob = nil
+                getgenv()._SongHubLastGameError = tostring(runErr)
             end
         end
     end)
@@ -1233,7 +1322,9 @@ local function launchGameScript(sessionTokenInput, licenseKeyInput, scriptTicket
         local urlEdge = activeEdgeUrl
         local scriptUrl = buildScriptUrl(cacheBuster, sessionToken, ticketForRequest)
         local envelopeContext = {["sessionToken"] = sessionToken, ["userId"] = userId, ["placeId"] = placeIdText, ["gameId"] = gameIdText}
-        chunk, downloadErr = downloadAndCompileScript(scriptUrl, envelopeContext)
+        local compileFlag, compiledChunk = downloadAndCompileScript(scriptUrl, envelopeContext)
+        chunk = (type(compiledChunk) == "function") and compiledChunk or nil
+        downloadErr = (chunk == nil) and tostring(compileFlag) or nil
         if chunk then
             break
         end
@@ -1269,7 +1360,9 @@ local function launchGameScript(sessionTokenInput, licenseKeyInput, scriptTicket
                     end
                     local refreshedTicket = (type(reverifyData.scriptTicket) == "string" and #reverifyData.scriptTicket > 16) and reverifyData.scriptTicket or ((requireTicket and fetchScriptTicket(sessionToken)) or nil)
                     local retryUrl = buildScriptUrl(cacheBuster .. "_r", sessionToken, refreshedTicket)
-                    chunk, downloadErr = downloadAndCompileScript(retryUrl, {["sessionToken"] = sessionToken, ["userId"] = userId, ["placeId"] = placeIdText, ["gameId"] = gameIdText})
+                    local retryFlag, retryChunk = downloadAndCompileScript(retryUrl, {["sessionToken"] = sessionToken, ["userId"] = userId, ["placeId"] = placeIdText, ["gameId"] = gameIdText})
+                    chunk = (type(retryChunk) == "function") and retryChunk or nil
+                    downloadErr = (chunk == nil) and tostring(retryFlag) or nil
                     if chunk then
                         break
                     end
@@ -1296,7 +1389,7 @@ local function launchGameScript(sessionTokenInput, licenseKeyInput, scriptTicket
         end
         return
     end
-    if chunk then
+    if type(chunk) == "function" then
         print("[Song Hub] ✅ Successfully compiled " .. gameTitle .. " (Online Latest)! Launching UI...")
         launchCompiledChunk(chunk)
     else
