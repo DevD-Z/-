@@ -33,6 +33,14 @@
 --     original loader; the caller takes the SECOND value as the compiled
 --     chunk. (Taking the first value would try to launch `true` and raise
 --     "attempt to call a boolean value".)
+--   - Optional payload dump (off by default): set
+--       getgenv().SONG_HUB_SAVE_FILE = "anime_pixel_legends.edge.latest.luau"
+--     (also SONG_HUB_DUMP_PATH, ANIME_PIXEL_LEGENDS_SAVE_FILE) before running
+--     to write the decoded edge payload source (as delivered by Song Hub Edge)
+--     with writefile. The source is also stored in
+--     getgenv().SONG_HUB_LAST_SOURCE, and getgenv().SONG_HUB_ON_SOURCE may be
+--     a function(source) callback. When no dump path is set, nothing is
+--     written to disk.
 --   - Before launching the payload, boolean-valued executor API globals (for
 --     example an executor that exposes isfile = true instead of a function)
 --     are cleared defensively so payloads that call them take their fallback
@@ -949,6 +957,36 @@ local lastDownloadError = nil
 local lastAccessDenied = false
 local lastAccessDeniedMsg = nil
 local lastRateLimited = false
+
+local function maybeExposeDownloadedSource(source)
+    if type(source) ~= "string" or #source == 0 then
+        return
+    end
+    local env = (type(getgenv) == "function" and getgenv()) or nil
+    if not env then
+        return
+    end
+    local callback = env.SONG_HUB_ON_SOURCE
+    if type(callback) == "function" then
+        pcall(callback, source)
+    end
+    local dumpPath = env.SONG_HUB_SAVE_FILE or env.SONG_HUB_DUMP_PATH or env.ANIME_PIXEL_LEGENDS_SAVE_FILE
+    if type(dumpPath) ~= "string" or #dumpPath == 0 then
+        return
+    end
+    env.SONG_HUB_LAST_SOURCE = source
+    if type(writefile) ~= "function" then
+        warn("[Song Hub] ⚠️ SONG_HUB_SAVE_FILE is set, but writefile is not available on this executor. Source kept in getgenv().SONG_HUB_LAST_SOURCE (" .. tostring(#source) .. " bytes).")
+        return
+    end
+    local ok, writeErr = pcall(writefile, dumpPath, source)
+    if ok then
+        print("[Song Hub] 💾 Saved edge payload to " .. dumpPath .. " (" .. tostring(#source) .. " bytes)")
+    else
+        warn("[Song Hub] ⚠️ Could not save edge payload: " .. tostring(writeErr) .. " (source kept in getgenv().SONG_HUB_LAST_SOURCE)")
+    end
+end
+
 local function downloadAndCompileScript(I_0Il_OOI, l1I0l_O0I)
     lastDownloadError = nil
     lastAccessDenied = false
@@ -1021,6 +1059,7 @@ local function downloadAndCompileScript(I_0Il_OOI, l1I0l_O0I)
             lastDownloadError = "HTTP error response: " .. IOII0_O0O:sub(1, 48)
             return nil
         end
+        maybeExposeDownloadedSource(Il__I_OOI)
         local l00OI_O1O, I11_0_O_O = (loadstringFn or loadstring)(Il__I_OOI)
         Il__I_OOI = nil
         if type(l00OI_O1O) ~= "function" then
